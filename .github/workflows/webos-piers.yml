@@ -1,0 +1,60 @@
+name: Build RAR for Kodi 22 webOS
+on:
+  push:
+    branches: [webos-piers]
+    paths: ['.github/workflows/webos-piers.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake autopoint bison build-essential ccache cmake curl flex gawk gettext gperf libtool libtool-bin nasm ninja-build patch pkg-config python3 python3-dev texinfo unzip uuid-dev wget zip
+      - name: Fetch Kodi Piers
+        run: git clone --depth 1 --branch Piers https://github.com/xbmc/xbmc.git kodi
+      - name: Install webOS SDK
+        run: |
+          mkdir -p "$HOME/kodi-dev"
+          curl -fL --retry 3 https://github.com/webosbrew/native-toolchain/releases/latest/download/arm-webos-linux-gnueabi_sdk-buildroot.tar.gz -o "$RUNNER_TEMP/sdk.tar.gz"
+          tar -xzf "$RUNNER_TEMP/sdk.tar.gz" -C "$HOME/kodi-dev"
+          sdk=$(find "$HOME/kodi-dev" -name relocate-sdk.sh -print -quit)
+          test -n "$sdk"
+          (cd "$(dirname "$sdk")" && bash ./relocate-sdk.sh)
+          echo "SDK=$(dirname "$sdk")" >> "$GITHUB_ENV"
+      - name: Configure Kodi dependencies
+        working-directory: kodi/tools/depends
+        run: |
+          ./bootstrap
+          ./configure --prefix="$HOME/kodi-deps" --host=arm-webos-linux-gnueabi --with-toolchain="$SDK" --enable-debug=no
+      - name: Build dependencies
+        working-directory: kodi/tools/depends
+        run: make -j"$(nproc)"
+      - name: Build RAR only
+        run: |
+          make -C kodi/tools/depends/target/binary-addons -j"$(nproc)" PREFIX="$RUNNER_TEMP/addons" ADDONS="vfs.rar"
+      - name: Package and inspect
+        run: |
+          set -euo pipefail
+          manifest=$(find "$RUNNER_TEMP/addons" -path '*/vfs.rar/addon.xml' -print -quit)
+          test -n "$manifest"
+          dir=$(dirname "$manifest")
+          cat "$manifest"
+          grep -Eq 'version="22\.' "$manifest"
+          lib=$(find "$dir" -name 'vfs.rar.so*' -type f -print -quit)
+          test -n "$lib"
+          readelf -h "$lib" | tee "$RUNNER_TEMP/elf.txt"
+          grep -Eq 'Machine:.*ARM' "$RUNNER_TEMP/elf.txt"
+          readelf -d "$lib"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cd "$(dirname "$dir")"
+          zip -r "$GITHUB_WORKSPACE/dist/vfs.rar-22-webos-armv7.zip" vfs.rar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vfs.rar-22-webos-armv7
+          path: dist/*.zip
+          if-no-files-found: error
